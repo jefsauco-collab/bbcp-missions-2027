@@ -133,7 +133,10 @@ function verifiedReceipt(event, pending, frameWindow) {
   const data = event.data;
   if (!data || typeof data !== 'object' || data.type !== 'bbcp-registration-receipt' ||
     data.receiptToken !== pending.receiptToken || data.registrationId !== pending.registrationId || typeof data.ok !== 'boolean') return null;
-  return { ok: data.ok, message: typeof data.message === 'string' ? data.message.slice(0, 500) : 'Unable to save this registration.' };
+  const receipt = { ok: data.ok, message: typeof data.message === 'string' ? data.message.slice(0, 500) : 'Unable to save this registration.' };
+  if (data.alreadySubmitted === true) receipt.alreadySubmitted = true;
+  if (typeof data.savedReference === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(data.savedReference)) receipt.savedReference = data.savedReference;
+  return receipt;
 }
 
 class SubmissionError extends Error {
@@ -165,16 +168,16 @@ function submitRegistration(endpoint, payload) {
       transport.append(input);
     }
     let done = false, timer;
-    function finish(error) {
+    function finish(error, receipt) {
       if (done) return;
       done = true; clearTimeout(timer); window.removeEventListener('message', onMessage);
       transport.remove(); frame.remove();
-      if (error) reject(error); else resolve();
+      if (error) reject(error); else resolve(receipt);
     }
     function onMessage(event) {
       const receipt = verifiedReceipt(event, pending, frame.contentWindow);
       if (!receipt) return;
-      if (receipt.ok) finish();
+      if (receipt.ok) finish(null, receipt);
       else finish(new SubmissionError(receipt.message));
     }
     window.addEventListener('message', onMessage);
@@ -246,11 +249,15 @@ form.addEventListener('submit', async event => {
   }
   sending = true; button.disabled = true; button.textContent = 'Saving registration…';
   try {
-    await submitRegistration(endpoint, payload);
+    const receipt = await submitRegistration(endpoint, payload);
+    const savedReference = receipt?.savedReference || reference;
+    const duplicate = receipt?.alreadySubmitted === true;
     complete = true; result.hidden = false;
-    result.textContent = `Thank you! Your registration has been saved. Your reference is ${reference}. Refresh this page to register another attendee.`;
+    result.textContent = duplicate
+      ? `This registration has already been submitted. No duplicate entry was created. Your original reference is ${savedReference}.`
+      : `Thank you! Your registration has been saved. Your reference is ${savedReference}. Refresh this page to register another attendee.`;
     form.reset(); document.getElementById('bbcp-fee').textContent = '—';
-    button.textContent = 'Registration received';
+    button.textContent = duplicate ? 'Already submitted' : 'Registration received';
   } catch (e) {
     error.hidden = false; error.textContent = `${e.message} Reference: ${reference}`;
     button.textContent = e.uncertain ? 'Check / retry registration' : 'Try submitting again';
