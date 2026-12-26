@@ -135,7 +135,7 @@ function verifiedReceipt(event, pending, frameWindow) {
     data.receiptToken !== pending.receiptToken || data.registrationId !== pending.registrationId || typeof data.ok !== 'boolean') return null;
   const receipt = { ok: data.ok, message: typeof data.message === 'string' ? data.message.slice(0, 500) : 'Unable to save this registration.' };
   if (data.alreadySubmitted === true) receipt.alreadySubmitted = true;
-  if (typeof data.savedReference === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(data.savedReference)) receipt.savedReference = data.savedReference;
+  if (typeof data.savedReference === 'string' && /^(?:BBCP-2027-\d{4,}|[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/i.test(data.savedReference)) receipt.savedReference = data.savedReference;
   return receipt;
 }
 
