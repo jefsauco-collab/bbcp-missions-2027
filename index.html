@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BBCP Missions Conference 2027 Registration</title>
 <style>
@@ -62,6 +63,17 @@ html{color-scheme:light}body{margin:0;padding:16px;background:#f5f7fa;font-famil
 #bbcp-ui .payment-bottom{display:flex;flex-wrap:wrap;gap:9px;margin:18px 0 13px}
 #bbcp-ui .payment-bottom button{flex:1;font-size:12px;padding:9px;min-height:42px}
 @media(max-width:420px){#bbcp-ui .payment-dialog{padding:20px 17px}#bbcp-ui .payment-heading h2{font-size:22px}#bbcp-ui .payment-summary strong{font-size:17px}}
+
+/* Private links: one authorized current record, no saved-record selector. */
+#bbcp-ui .private-payment-link{background:#edf3ff;border:1px solid #cbdafa;border-radius:12px;padding:15px;margin:0 0 18px}
+#bbcp-ui .private-payment-link>strong{font-size:15px;color:#244b88}
+#bbcp-ui .private-payment-link p{font-size:12px;line-height:1.6;margin:8px 0 12px}
+#bbcp-ui .private-payment-link label{display:block;font-size:11px;color:#485b78;margin-bottom:5px}
+#bbcp-ui #bbcp-private-payment-link{box-sizing:border-box;width:100%;border:1px solid #b7c9ea;border-radius:7px;padding:9px;font-size:11px;background:white;color:#244b88}
+#bbcp-ui .private-payment-link>div{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:10px}
+#bbcp-ui #bbcp-payment-copy-link{font-size:12px;padding:8px 12px;min-height:38px}
+#bbcp-ui #bbcp-payment-link-download{font-size:12px;color:#175bd7}
+#bbcp-ui .payment-entry-notice{font-size:13px;line-height:1.6;padding:15px;border:1px solid #cbdafa;background:#edf3ff;border-radius:12px;margin-bottom:20px}
 
 </style>
 <script>
@@ -267,69 +279,72 @@ function postReceiptTransport(endpoint, action, payload, timeoutMs) {
 
 const MAX_PROOF_BYTES = 3 * 1024 * 1024;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const SECRET = /^[a-f0-9]{64}$/;
 const REFERENCE = /^BBCP-2027-\d{4,}$/;
 const STATUSES = ['Unpaid', 'Pending verification', 'Paid', 'Needs clarification'];
-const STORAGE_KEY = 'bbcp-2027-private-payment-sessions';
-const ATTEMPT_KEY = 'bbcp-2027-payment-attempt';
 
 function randomPaymentToken() {
   return [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('');
 }
-
+function parsePrivatePaymentLink(hash) {
+  if (typeof hash !== 'string' || !hash.startsWith('#payment=')) return null;
+  const parts = hash.slice(9).split('.');
+  return parts.length === 2 && UUID.test(parts[0]) && SECRET.test(parts[1])
+    ? { registrationId: parts[0], paymentToken: parts[1] } : null;
+}
+function privatePaymentLink(base, registrationId, token) {
+  if (!UUID.test(registrationId || '') || !SECRET.test(token || '')) throw new Error('Invalid private payment link.');
+  const url = new URL(base);
+  if (url.protocol !== 'https:') throw new Error('Private payment links require HTTPS.');
+  url.search = ''; url.hash = `payment=${registrationId}.${token}`;
+  return url.href;
+}
 function validatedPayment(value) {
-  if (!value || value.available !== true || typeof value.registrationId !== 'string' || typeof value.reference !== 'string' || !UUID.test(value.registrationId || '') || !REFERENCE.test(value.reference || '') ||
+  if (!value || value.available !== true || typeof value.registrationId !== 'string' || typeof value.reference !== 'string' || !UUID.test(value.registrationId) || !REFERENCE.test(value.reference) ||
       !Number.isFinite(value.amount) || value.amount <= 0 || value.amount > 100000 || !STATUSES.includes(value.status)) return null;
   return { available: true, registrationId: value.registrationId, reference: value.reference, amount: value.amount, status: value.status };
 }
-
 function validateProofFile(file, transactionReference) {
   if (!file || !['image/jpeg', 'image/png'].includes(file.type) || file.size < 32 || file.size > MAX_PROOF_BYTES) throw new Error('Choose a JPG or PNG image up to 3 MB.');
   if (!/^[A-Za-z0-9][A-Za-z0-9 -]{5,49}$/.test(transactionReference.trim())) throw new Error('Enter the GCash transaction reference (6–50 letters or digits).');
 }
 
-function initPayments({ endpoint, enabled = true, transport = submitPaymentRequest, storage, attemptStorage } = {}) {
+function initPayments({ endpoint, enabled = true, transport = submitPaymentRequest, storage, attemptStorage,
+  pageLocation = window.location, pageHistory = window.history, clipboard = window.navigator?.clipboard } = {}) {
+  // Remove the former browser-wide list. Never restore or persist payment credentials.
+  try { (storage || window.localStorage)?.removeItem('bbcp-2027-private-payment-sessions'); } catch { /* Storage may be blocked. */ }
+  try { (attemptStorage || window.sessionStorage)?.removeItem('bbcp-2027-payment-attempt'); } catch { /* Optional legacy cleanup. */ }
+  const token = randomPaymentToken();
   const byId = id => document.getElementById(id);
   const dialog = byId('bbcp-payment-dialog');
-  if (!dialog) return { token: randomPaymentToken(), registrationSaved() {} };
-  try { storage ||= window.localStorage; } catch { /* Continue without persistent storage. */ }
-  try { attemptStorage ||= window.sessionStorage; } catch { /* Continue in this page. */ }
-  let token;
-  try { token = attemptStorage?.getItem(ATTEMPT_KEY); } catch { /* Storage may be disabled. */ }
-  if (!/^[a-f0-9]{64}$/.test(token || '')) token = randomPaymentToken();
-  try { attemptStorage?.setItem(ATTEMPT_KEY, token); } catch { /* Registration still works. */ }
-  let sessions = [], active = null, busy = false;
+  if (!dialog) return { token, registrationSaved() {} };
+  let active = null, busy = false, epoch = 0;
   const pendingUploads = new Map();
-  try {
-    const stored = JSON.parse(storage?.getItem(STORAGE_KEY) || '[]');
-    if (Array.isArray(stored)) sessions = stored.filter(s => validatedPayment(s) && /^[a-f0-9]{64}$/.test(s.token || '')).slice(-20);
-  } catch { /* Ignore malformed local entries. */ }
+  const resume = byId('bbcp-payment-resume');
+  const entryMessage = byId('bbcp-private-link-message');
+  const base = `${pageLocation.origin}${pageLocation.pathname}`;
 
-  function persist() {
-    try { storage?.setItem(STORAGE_KEY, JSON.stringify(sessions.slice(-20))); } catch { /* Uploads still work in this page. */ }
-    const select = byId('bbcp-payment-saved'); select.replaceChildren();
-    for (const session of sessions) {
-      const option = document.createElement('option'); option.value = session.reference; option.textContent = session.reference; select.append(option);
-    }
-    byId('bbcp-payment-resume').hidden = !enabled || !sessions.length;
-    if (active) select.value = active.reference;
+  function message(text, isError = false) {
+    const node = byId('bbcp-payment-message'); node.hidden = !text; node.textContent = text; node.classList.toggle('payment-error', isError);
   }
-
-  function remember(payment, secret) {
-    active = { ...payment, token: secret };
-    sessions = sessions.filter(s => s.reference !== payment.reference);
-    sessions.push(active); sessions = sessions.slice(-20); persist(); render();
-  }
-
+  function entryNotice(text) { entryMessage.textContent = text; entryMessage.hidden = !text; }
   function render() {
+    resume.hidden = !active;
     if (!active) return;
     byId('bbcp-payment-reference').textContent = active.reference;
+    byId('bbcp-current-payment-reference').textContent = active.reference;
     byId('bbcp-payment-amount').textContent = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(active.amount);
     byId('bbcp-payment-status').textContent = active.status;
     byId('bbcp-payment-status').dataset.status = active.status;
+    const link = privatePaymentLink(base, active.registrationId, active.token);
+    byId('bbcp-private-payment-link').value = link;
+    byId('bbcp-payment-link-download').href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(
+      `BBCP Missions Conference 2027\nReference: ${active.reference}\nPrivate payment link:\n${link}\n\nKeep this link confidential. Anyone with it can view this registration’s payment status and submit permitted proof. Reopen this saved link after refreshing or on another device.\n`);
+    byId('bbcp-payment-link-download').download = `${active.reference}-private-payment-link.txt`;
     const canUpload = ['Unpaid', 'Needs clarification'].includes(active.status);
     byId('bbcp-proof-fields').hidden = !canUpload;
     byId('bbcp-proof-submit').disabled = busy || !canUpload || !endpoint;
-    for (const id of ['bbcp-payment-close', 'bbcp-payment-later', 'bbcp-payment-open', 'bbcp-payment-saved']) byId(id).disabled = busy;
+    for (const id of ['bbcp-payment-close', 'bbcp-payment-later', 'bbcp-payment-open', 'bbcp-payment-copy-link', 'bbcp-payment-finish', 'bbcp-payment-clear', 'bbcp-payment-refresh']) byId(id).disabled = busy;
     byId('bbcp-payment-qr-section').hidden = active.status === 'Paid';
     byId('bbcp-payment-explanation').textContent = active.status === 'Paid'
       ? 'An administrator has marked your payment as Paid. Thank you!'
@@ -339,75 +354,107 @@ function initPayments({ endpoint, enabled = true, transport = submitPaymentReque
           ? 'An administrator needs clarification. Contact the organizers, then upload a corrected proof if requested. Do not pay again unless instructed.'
           : 'Your registration is saved. Pay the amount shown using the organizer’s QR, then upload your proof below.';
   }
-
-  function message(text, isError = false) {
-    const node = byId('bbcp-payment-message'); node.hidden = !text; node.textContent = text; node.classList.toggle('payment-error', isError);
+  function remember(payment, secret) { active = { ...payment, token: secret }; render(); }
+  function open() {
+    if (!active || busy) return;
+    message(''); render(); if (!dialog.open) dialog.showModal();
   }
-
+  function clearCurrent() {
+    if (busy) return;
+    epoch++; active = null; pendingUploads.clear();
+    dialog.close(); byId('bbcp-proof-form').reset();
+    byId('bbcp-private-payment-link').value = '';
+    byId('bbcp-payment-link-download').removeAttribute('href');
+    byId('bbcp-payment-reference').textContent = ''; byId('bbcp-current-payment-reference').textContent = '';
+    byId('bbcp-payment-amount').textContent = ''; byId('bbcp-payment-status').textContent = '';
+    message(''); entryNotice('Payment details cleared from this page. Reopen your saved private payment link when needed.'); render();
+  }
   async function refresh() {
     if (!active || busy || !endpoint) return;
-    const session = { ...active };
-    busy = true; byId('bbcp-payment-refresh').disabled = true; render();
+    const session = { ...active }, current = epoch;
+    busy = true; render();
     try {
       const receipt = await transport(endpoint, 'payment_info', { registrationId: session.registrationId, paymentToken: session.token });
+      if (current !== epoch) return;
       const info = validatedPayment(receipt.payment);
-      if (!info || info.registrationId !== session.registrationId || info.reference !== session.reference) throw new Error('Unable to confirm this payment session. Contact the organizers.');
+      if (!info || info.registrationId !== session.registrationId || info.reference !== session.reference) throw new Error('Unable to confirm this private payment link. Contact the organizers.');
       remember(info, session.token); message(receipt.message || 'Payment status updated.');
-    } catch (error) { message(error.message, true); }
-    finally { busy = false; byId('bbcp-payment-refresh').disabled = false; render(); }
+    } catch (error) { if (current === epoch) message(error.message, true); }
+    finally { if (current === epoch) { busy = false; render(); } }
   }
-
-  function open(session, checkStatus = false) {
-    if (busy) return;
-    active = session; message(''); render(); persist();
-    if (!dialog.open) dialog.showModal();
-    if (checkStatus) void refresh();
+  async function loadPrivateLink() {
+    const hash = pageLocation.hash || '';
+    if (!hash.startsWith('#payment=')) return;
+    const credentials = parsePrivatePaymentLink(hash), current = ++epoch;
+    // Remove the secret from the current address/history entry. Reload starts with a blank public form.
+    pageHistory.replaceState(null, '', pageLocation.pathname + (pageLocation.search || ''));
+    active = null; busy = true; resume.hidden = true; dialog.close();
+    byId('bbcp-proof-form').reset(); byId('bbcp-private-payment-link').value = '';
+    byId('bbcp-payment-link-download').removeAttribute('href');
+    if (!enabled || !endpoint || !credentials) {
+      busy = false; entryNotice('This private payment link is invalid or unavailable. Use your complete saved link or contact the organizers.'); return;
+    }
+    entryNotice('Checking your private payment link…');
+    try {
+      const receipt = await transport(endpoint, 'payment_info', credentials);
+      if (current !== epoch) return;
+      const info = validatedPayment(receipt.payment);
+      if (!info || info.registrationId !== credentials.registrationId) throw new Error('Invalid private payment link.');
+      remember(info, credentials.paymentToken); busy = false; entryNotice(''); open();
+    } catch {
+      if (current === epoch) entryNotice('Unable to open this private payment link. Check your saved link and connection, or contact the organizers.');
+    } finally { if (current === epoch) { busy = false; render(); } }
   }
-
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   byId('bbcp-payment-close').addEventListener('click', () => dialog.close());
   byId('bbcp-payment-later').addEventListener('click', () => dialog.close());
-  byId('bbcp-payment-open').addEventListener('click', () => {
-    const chosen = sessions.find(s => s.reference === byId('bbcp-payment-saved').value);
-    if (chosen) open(chosen, true);
-  });
+  byId('bbcp-payment-open').addEventListener('click', open);
   byId('bbcp-payment-refresh').addEventListener('click', () => void refresh());
+  byId('bbcp-payment-finish').addEventListener('click', clearCurrent);
+  byId('bbcp-payment-clear').addEventListener('click', clearCurrent);
+  byId('bbcp-payment-copy-link').addEventListener('click', async () => {
+    if (!active) return;
+    try { await clipboard.writeText(privatePaymentLink(base, active.registrationId, active.token)); message('Private payment link copied. Save it somewhere only you can access.'); }
+    catch { byId('bbcp-private-payment-link').select(); message('Select and copy the private link above, or use Save private link.'); }
+  });
   byId('bbcp-proof-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (busy || !active || !['Unpaid', 'Needs clarification'].includes(active.status)) return;
-    const session = { ...active };
+    const session = { ...active }, current = epoch;
     const file = byId('bbcp-proof-file').files[0];
     const transactionReference = byId('bbcp-proof-reference').value.trim();
     try { validateProofFile(file, transactionReference); }
     catch (error) { message(error.message, true); return; }
-    busy = true; byId('bbcp-proof-submit').disabled = true; byId('bbcp-proof-submit').textContent = 'Uploading proof…'; message(''); render();
+    busy = true; byId('bbcp-proof-submit').textContent = 'Uploading proof…'; message(''); render();
     try {
       const fileBase64 = await new Promise((resolve, reject) => {
         const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]);
         reader.onerror = () => reject(new Error('Unable to read this image. Choose it again.')); reader.readAsDataURL(file);
       });
-      // Same page retries reuse this upload ID, so a lost acknowledgement cannot create another file.
+      if (current !== epoch) return;
       const pendingUpload = pendingUploads.get(session.registrationId) || crypto.randomUUID();
       pendingUploads.set(session.registrationId, pendingUpload);
       const receipt = await transport(endpoint, 'payment_upload', { registrationId: session.registrationId, paymentToken: session.token,
         uploadId: pendingUpload, transactionReference, mimeType: file.type, fileBase64 });
+      if (current !== epoch) return;
       const info = validatedPayment(receipt.payment);
       if (!info || info.registrationId !== session.registrationId || info.reference !== session.reference) throw new Error('Unable to confirm the saved proof. Keep this page and try again.');
       remember(info, session.token); pendingUploads.delete(session.registrationId);
       byId('bbcp-proof-form').reset(); message(receipt.message || 'Proof received. Pending verification.');
-    } catch (error) { message(error.message, true); }
-    finally { busy = false; byId('bbcp-proof-submit').textContent = 'Upload proof of payment'; render(); }
+    } catch (error) { if (current === epoch) message(error.message, true); }
+    finally { if (current === epoch) { busy = false; byId('bbcp-proof-submit').textContent = 'Upload proof of payment'; render(); } }
   });
-  persist();
-  return { token, registrationSaved(receipt) {
+  window.addEventListener('hashchange', () => void loadPrivateLink());
+  render(); entryNotice('');
+  const ready = loadPrivateLink();
+  return { token, ready, registrationSaved(receipt) {
     if (!enabled) return;
     const info = validatedPayment(receipt?.payment);
     if (info && info.reference === receipt?.savedReference) {
-      remember(info, token); try { attemptStorage?.removeItem(ATTEMPT_KEY); } catch { /* Optional storage. */ }
-      open(active);
+      epoch++; busy = false; entryNotice(''); remember(info, token); open();
     } else {
-      const own = sessions.find(s => s.reference === receipt?.savedReference);
-      if (own) open(own, true);
+      if (active && !busy) clearCurrent();
+      entryNotice('For payment, reopen the private link saved for this registration or contact the organizers.');
     }
   } };
 }
@@ -504,7 +551,7 @@ form.addEventListener('submit', async event => {
       : `Thank you! Your registration has been saved. Your reference is ${savedReference}. Refresh this page to register another attendee.`;
     form.reset(); updateAccommodation(); updateParkingWarning(); document.getElementById('bbcp-fee').textContent = '—';
     button.textContent = duplicate ? 'Already submitted' : 'Registration received';
-    if (config.paymentsEnabled === true && receipt?.payment?.available !== true) result.textContent += ' For payment, use your saved payment session in this browser or contact the organizers with this reference.';
+    if (config.paymentsEnabled === true && receipt?.payment?.available !== true) result.textContent += ' For payment, reopen your saved private payment link or contact the organizers with this reference.';
     try { payments.registrationSaved(receipt); }
     catch { result.textContent += ' Your registration remains saved. Contact the organizers if you need help with payment.'; }
   } catch (e) {
@@ -532,9 +579,10 @@ form.addEventListener('submit', async event => {
     <li><strong>Pets are not allowed.</strong></li>
    </ul>
   </aside>
-  <section class="payment-resume" id="bbcp-payment-resume" hidden aria-label="Continue your payment">
-   <p>Your registration is saved. Continue payment or check its status.</p>
-   <div><label for="bbcp-payment-saved">Registration reference</label><select id="bbcp-payment-saved"></select><button type="button" id="bbcp-payment-open">Open payment</button></div>
+  <p id="bbcp-private-link-message" class="payment-entry-notice" role="status" hidden></p>
+  <section class="payment-resume" id="bbcp-payment-resume" hidden aria-label="Current payment only">
+   <p>Current registration: <strong id="bbcp-current-payment-reference"></strong>. Save its private payment link before leaving this page.</p>
+   <div><button type="button" id="bbcp-payment-open">Open current payment</button><button type="button" id="bbcp-payment-clear">Clear payment details</button></div>
   </section>
   <div class="panel">
    <form id="bbcp-form">
@@ -574,6 +622,12 @@ form.addEventListener('submit', async event => {
   </div>
   <dialog id="bbcp-payment-dialog" class="payment-dialog" aria-labelledby="bbcp-payment-title">
    <div class="payment-heading"><div><p class="payment-eyebrow">Registration saved</p><h2 id="bbcp-payment-title">Complete your payment</h2></div><button type="button" id="bbcp-payment-close" aria-label="Close payment window">×</button></div>
+   <section class="private-payment-link" aria-label="Save your private payment link">
+    <strong>Save your private payment link</strong>
+    <p>You need this link to return after refreshing or on another device. Anyone with the link can access this registration’s payment status and upload permitted proof. Keep it confidential.</p>
+    <label for="bbcp-private-payment-link">Your private payment link</label><input id="bbcp-private-payment-link" type="text" readonly autocomplete="off" spellcheck="false">
+    <div><button type="button" id="bbcp-payment-copy-link">Copy private link</button><a id="bbcp-payment-link-download" download>Save private link</a></div>
+   </section>
    <div class="payment-summary"><div><span>Registration reference</span><strong id="bbcp-payment-reference"></strong></div><div><span>Amount due</span><strong id="bbcp-payment-amount"></strong></div></div>
    <p class="payment-state">Payment status: <strong id="bbcp-payment-status">Unpaid</strong></p>
    <p id="bbcp-payment-explanation"></p>
@@ -592,8 +646,8 @@ form.addEventListener('submit', async event => {
     </div>
    </form>
    <p id="bbcp-payment-message" role="status" aria-live="polite" hidden></p>
-   <div class="payment-bottom"><button type="button" id="bbcp-payment-refresh">Refresh payment status</button><button type="button" id="bbcp-payment-later">Close · pay later</button></div>
-   <p class="payment-small">Your registration stays saved. You can return in this browser to continue payment. For help on another device, contact the organizers with your registration reference.</p>
+   <div class="payment-bottom"><button type="button" id="bbcp-payment-refresh">Refresh payment status</button><button type="button" id="bbcp-payment-later">Close · save link to pay later</button><button type="button" id="bbcp-payment-finish">Finish and clear payment details</button></div>
+   <p class="payment-small">Your registration stays saved. Reopen your saved private link to continue payment. Use Finish and clear payment details before leaving a shared device. If you lose the link, contact the organizers with your reference.</p>
   </dialog>
 <footer>Questions? <a href="https://www.facebook.com/BBCPMissions" target="_blank" rel="noopener" style="color:inherit">Message BBCP Missions</a></footer>
  </div>
