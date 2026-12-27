@@ -97,7 +97,7 @@ const choices = {
 const FIELDS = [
   'lastName', 'firstName', 'mobile', 'age', 'birthday', 'gender', 'church',
   'address', 'designation', 'years', 'returning', 'days', 'lodging',
-  'arrival', 'assistance', 'parking', 'privacy', 'website', 'registrationId', 'paymentToken',
+  'arrival', 'arrivalTime', 'assistance', 'parking', 'privacy', 'website', 'registrationId', 'paymentToken',
 ];
 
 class ValidationError extends Error {
@@ -130,6 +130,12 @@ function validateRegistration(data) {
     if (key === 'arrival' && data.lodging === 'No') { clean.arrival = 'Not applicable'; continue; }
     if (!allowed.includes(data[key])) errors[key] = 'Select an answer.';
     clean[key] = data[key];
+  }
+  if (data.lodging === 'No') clean.arrivalTime = 'Not applicable';
+  else {
+    const time = data.arrivalTime;
+    if (typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) errors.arrivalTime = 'Enter your estimated arrival time.';
+    clean.arrivalTime = time === undefined ? '' : time;
   }
   if (data.privacy !== true) errors.privacy = 'Please read and accept the data privacy notice.';
   if (typeof data.registrationId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(data.registrationId)) errors.form = 'Reload the form and try again.';
@@ -436,11 +442,17 @@ field('days').addEventListener('change', () => {
 function updateAccommodation() {
   const needed = field('lodging').value === 'Yes';
   const arrival = field('arrival');
+  const arrivalTime = field('arrivalTime');
+  document.getElementById('bbcp-arrival-time-field').hidden = !needed;
+  arrivalTime.disabled = !needed;
+  arrivalTime.required = needed;
   document.getElementById('bbcp-arrival-field').hidden = !needed;
   arrival.disabled = !needed;
   arrival.required = needed;
   if (!needed) {
     arrival.value = '';
+    arrivalTime.value = '';
+    arrivalTime.removeAttribute('aria-invalid');
     arrival.removeAttribute('aria-invalid');
   }
 }
@@ -515,7 +527,7 @@ form.addEventListener('submit', async event => {
    <h2 id="bbcp-reminders-title">Conference reminders</h2>
    <ul>
     <li><strong>Maximum of four (4) attendees</strong> for each church delegation; <span>includes the pastor, pastor’s wife, kids, &amp; church staff.</span></li>
-    <li>Attendees <strong>fifteen (15) years old and below</strong> are highly discouraged.</li>
+    <li>Attendance by children <strong>aged fifteen (15) and below</strong> is strongly discouraged.</li>
     <li><strong>Limited vehicle parking;</strong> parking spaces are not guaranteed.</li>
     <li><strong>Pets are not allowed.</strong></li>
    </ul>
@@ -539,14 +551,15 @@ form.addEventListener('submit', async event => {
     <section style="margin-top:30px"><h2>Your church &amp; ministry</h2><p class="intro">Tell us where you serve.</p><div class="fields">
      <label class="field"><span>Church name · Pangalan ng simbahan</span><input name="church" placeholder="Complete church name" required maxlength="180"></label>
      <label class="field"><span>Church address · Lokasyon ng simbahan</span><textarea name="address" rows="2" placeholder="Street, city / municipality, province" required maxlength="350"></textarea></label>
-     <label class="field"><span>Designation · Tungkulin</span><select name="designation" required><option value="">Select your role</option><option>Pastor</option><option>Local Missionary</option><option>Foreign Missionary</option><option>Pastor's Wife</option><option>Church Worker</option><option>Kid (12 years and below)</option><option>Other</option></select></label>
+     <label class="field"><span>Designation · Tungkulin</span><select name="designation" required><option value="">Select your role</option><option>Pastor</option><option>Local Missionary</option><option>Foreign Missionary</option><option>Pastor's Wife</option><option>Church Worker</option><option value="Kid (12 years and below)">Child (12 years old and below)</option><option>Other</option></select></label>
      <label class="field"><span>Years as a pastor / missionary</span><input name="years" type="number" min="0" max="100" placeholder="Enter 0 if not applicable" required></label>
      <label class="field"><span>Have you attended this conference before?</span><select name="returning" required><option value="">Select an answer</option><option>Yes</option><option>No, this is my first time</option></select></label>
     </div></section>
     <section style="margin-top:30px"><h2>Plan your visit</h2><p class="intro">A few details to help us prepare for you.</p><div class="fields">
-     <label class="field"><span>How many days will you attend?</span><select name="days" required><option value="">Select your stay</option><option value="3">3 days · ₱300</option><option value="2">2 days · ₱250</option><option value="1">1 day · ₱200</option></select></label>
+     <label class="field"><span>How many days will you attend?</span><select name="days" required><option value="">Select the number of days</option><option value="3">3 days · ₱300</option><option value="2">2 days · ₱250</option><option value="1">1 day · ₱200</option></select></label>
      <label class="field"><span>Will you need accommodation at BBCPasay?</span><select name="lodging" required><option value="">Select an answer</option><option>Yes</option><option>No</option></select></label>
-     <label class="field" id="bbcp-arrival-field" hidden><span>Arrival date · Araw ng pagdating</span><select name="arrival" disabled><option value="">Select your arrival</option><option>February 2, 2027</option><option>February 3, 2027</option><option>February 4, 2027</option><option>February 5, 2027</option><option>Other — contact the organizers</option></select></label>
+     <label class="field" id="bbcp-arrival-field" hidden><span>Arrival date · Araw ng pagdating</span><select name="arrival" disabled><option value="">Select your arrival date</option><option>February 2, 2027</option><option>February 3, 2027</option><option>February 4, 2027</option><option>February 5, 2027</option><option>Other — contact the organizers</option></select></label>
+     <label class="field" id="bbcp-arrival-time-field" hidden><span>Estimated arrival time · Oras ng pagdating</span><input name="arrivalTime" type="time" step="60" disabled aria-describedby="bbcp-arrival-time-help"><small id="bbcp-arrival-time-help">Philippine time (PHT)</small></label>
      <label class="field"><span>Do you need special assistance?</span><select name="assistance" required><option value="">Select an answer</option><option>Yes</option><option>No</option></select></label>
      <label class="field"><span>Will you bring a vehicle?</span><select name="parking" required><option value="">Select an answer</option><option>Yes</option><option>No</option></select></label>
      <p class="helper" id="bbcp-parking-warning">Vehicle Parking is limited during the conference and it is not guaranteed. We hope for your understanding on this matter.</p>
