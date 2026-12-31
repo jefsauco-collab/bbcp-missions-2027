@@ -241,6 +241,10 @@ function submitPaymentRequest(endpoint, action, payload) {
   return postReceiptTransport(endpoint, action, payload, 180000);
 }
 
+function findRegistrationReference(endpoint, payload) {
+  return postReceiptTransport(endpoint, 'reference_find', payload, 90000);
+}
+
 function submitReferenceLookup(endpoint, payload) {
   return postReceiptTransport(endpoint, 'reference_lookup', payload, 90000);
 }
@@ -480,7 +484,7 @@ function initPayments({ endpoint, enabled = true, transport = submitPaymentReque
 }
 
 
-function initReferenceLookup({ endpoint, payments, transport = submitReferenceLookup, pageLocation = window.location } = {}) {
+function initReferenceLookup({ endpoint, payments, transport = findRegistrationReference, paymentTransport = submitReferenceLookup, pageLocation = window.location } = {}) {
   const byId = id => document.getElementById(id);
   const form = byId('bbcp-reference-form');
   const isLookup = new URLSearchParams(pageLocation.search).get('view') === 'reference';
@@ -489,31 +493,56 @@ function initReferenceLookup({ endpoint, payments, transport = submitReferenceLo
   if (!isLookup) return;
   document.title = 'Find my reference number · BBCP 2027';
   const button = form.querySelector('button[type="submit"]');
-  const error = byId('bbcp-reference-error'), result = byId('bbcp-reference-result');
-  let sending = false, matched = null;
-  button.disabled = !endpoint; button.textContent = endpoint ? 'Find my registration' : 'Lookup unavailable';
-  function clearResult() { matched = null; result.hidden = true; byId('bbcp-found-reference').textContent = ''; }
+  const birthdayForm = byId('bbcp-recovery-birthday-form'), birthdayButton = birthdayForm.querySelector('button[type="submit"]');
+  const error = byId('bbcp-reference-error'), birthdayError = byId('bbcp-birthday-error'), result = byId('bbcp-reference-result');
+  let sending = false, verifying = false, matched = null, epoch = 0;
+  button.disabled = !endpoint; button.textContent = endpoint ? 'Find my reference number' : 'Lookup unavailable';
+  function clearResult() {
+    epoch++; matched = null; result.hidden = true; byId('bbcp-found-reference').textContent = '';
+    birthdayForm.hidden = true; birthdayForm.reset(); birthdayError.hidden = true; byId('bbcp-reference-pay').hidden = false;
+  }
   form.addEventListener('input', clearResult);
   for (const id of ['bbcp-payment-finish', 'bbcp-payment-clear']) byId(id).addEventListener('click', clearResult);
-  byId('bbcp-reference-clear').addEventListener('click', () => { clearResult(); payments.clearCurrentPayment(); form.reset(); error.hidden = true; form.elements.namedItem('lastName').focus(); });
+  byId('bbcp-reference-clear').addEventListener('click', () => { if (verifying) return; clearResult(); payments.clearCurrentPayment(); form.reset(); error.hidden = true; form.elements.namedItem('firstName').focus(); });
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (sending || !endpoint || !form.reportValidity()) return;
-    clearResult(); error.hidden = true; sending = true; button.disabled = true; button.textContent = 'Checking your details…';
-    // In-memory only; never send personal details in URLs or browser storage.
-    const payload = { registrationId: crypto.randomUUID() };
-    for (const name of ['lastName', 'firstName', 'birthday', 'mobile', 'website']) payload[name] = form.elements.namedItem(name).value.trim();
+    if (sending || verifying || !endpoint || !form.reportValidity()) return;
+    clearResult(); error.hidden = true; sending = true; button.disabled = true; button.textContent = 'Finding your reference…';
+    const current = epoch, names = {};
+    for (const name of ['lastName', 'firstName', 'website']) names[name] = form.elements.namedItem(name).value.trim();
     for (const control of form.elements) control.disabled = true;
     try {
-      const receipt = await transport(endpoint, payload);
-      if (!receipt?.recoveryToken || !receipt.payment?.available || receipt.savedReference !== receipt.payment.reference) throw new Error('Unable to open this registration. Contact the organizers.');
-      matched = receipt; byId('bbcp-found-reference').textContent = receipt.savedReference; result.hidden = false;
-      // Remove entered identity details from the page after a successful match.
+      const receipt = await transport(endpoint, { ...names, registrationId: crypto.randomUUID() });
+      if (current !== epoch) return;
+      if (!/^BBCP-2027-\d{4,}$/.test(receipt?.savedReference || '')) throw new Error('Unable to find one registration. Contact the organizers.');
+      matched = { names, reference: receipt.savedReference };
+      byId('bbcp-found-reference').textContent = receipt.savedReference; result.hidden = false;
       form.reset();
-    } catch (failure) { error.textContent = failure.message || 'Unable to check your details. Please try again.'; error.hidden = false; }
-    finally { sending = false; for (const control of form.elements) control.disabled = false; button.textContent = 'Find my registration'; }
+    } catch (failure) { if (current === epoch) { error.textContent = failure.message || 'Unable to check your name. Please try again.'; error.hidden = false; } }
+    finally { sending = false; for (const control of form.elements) control.disabled = false; button.textContent = 'Find my reference number'; }
   });
-  byId('bbcp-reference-pay').addEventListener('click', () => { if (matched) payments.openRecoveredPayment(matched); });
+  byId('bbcp-reference-pay').addEventListener('click', () => {
+    if (!matched) return;
+    birthdayError.hidden = true; birthdayForm.hidden = false; byId('bbcp-reference-pay').hidden = true; birthdayForm.elements.namedItem('birthday').focus();
+  });
+  birthdayForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (verifying || sending || !matched || !birthdayForm.reportValidity()) return;
+    const current = epoch, selected = matched;
+    verifying = true; birthdayError.hidden = true; birthdayButton.textContent = 'Checking birthday…';
+    for (const control of [...birthdayForm.elements, ...form.elements]) control.disabled = true;
+    byId('bbcp-reference-clear').disabled = true;
+    try {
+      const receipt = await paymentTransport(endpoint, { ...selected.names, birthday: birthdayForm.elements.namedItem('birthday').value, registrationId: crypto.randomUUID() });
+      if (current !== epoch) return;
+      if (receipt?.savedReference !== selected.reference || !payments.openRecoveredPayment(receipt)) throw new Error('Unable to open this payment. Check your birthday or contact the organizers.');
+      birthdayForm.reset();
+    } catch (failure) { if (current === epoch) { birthdayError.textContent = failure.message || 'Unable to check your birthday. Please try again.'; birthdayError.hidden = false; } }
+    finally {
+      verifying = false; for (const control of [...birthdayForm.elements, ...form.elements]) control.disabled = false;
+      byId('bbcp-reference-clear').disabled = false; birthdayButton.textContent = 'Open payment page';
+    }
+  });
 }
 
 
@@ -687,16 +716,14 @@ form.addEventListener('submit', async event => {
   <section id="bbcp-reference-page" class="panel" hidden aria-labelledby="bbcp-reference-title">
    <a class="reference-back" href="./">← Back to registration</a>
    <h2 id="bbcp-reference-title">Find my reference number</h2>
-   <p class="intro">Enter the same details you used when registering. All details must match one registration.</p>
+   <p class="intro">Enter your first and last name as used during registration. Your birthday is required only when opening payment.</p>
    <form id="bbcp-reference-form" autocomplete="off">
     <div class="hp" aria-hidden="true"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div>
     <div class="fields">
-     <label class="field"><span>Last name · Apelyido</span><input name="lastName" placeholder="As entered during registration" required maxlength="120" autocomplete="off"></label>
-     <label class="field"><span>First name &amp; middle initial</span><input name="firstName" placeholder="As entered during registration" required maxlength="120" autocomplete="off"></label>
-     <label class="field"><span>Birthday · Kapanganakan</span><input name="birthday" type="date" min="1900-01-01" max="2027-02-05" required autocomplete="off"></label>
-     <label class="field"><span>Mobile number</span><input name="mobile" type="tel" placeholder="09XX XXX XXXX" required maxlength="20" pattern="[+0-9() -]{10,20}" autocomplete="off"></label>
+     <label class="field"><span>First name</span><input name="firstName" placeholder="Your registered first name" required maxlength="120" autocomplete="off"></label>
+     <label class="field"><span>Last name · Apelyido</span><input name="lastName" placeholder="Your registered last name" required maxlength="120" autocomplete="off"></label>
     </div>
-    <p class="reference-privacy">These details allow access to your registration’s reference and payment page. Use only your own details. Your search is sent privately to the conference registration service.</p>
+    <p class="reference-privacy">Search for your own registration. A unique name match shows only the reference number.</p>
     <div class="actions"><button class="primary" type="submit" disabled>Loading lookup…</button></div>
    </form>
    <p id="bbcp-reference-error" class="payment-error reference-feedback" role="alert" hidden></p>
@@ -704,6 +731,12 @@ form.addEventListener('submit', async event => {
     <p>Your registration reference</p><strong id="bbcp-found-reference"></strong>
     <p>Save this number for your records.</p>
     <button id="bbcp-reference-pay" class="primary" type="button">Go to payment</button>
+    <form id="bbcp-recovery-birthday-form" hidden autocomplete="off">
+     <p class="reference-privacy" id="bbcp-birthday-help">Confirm your registered birthday to view your payment status and submit proof.</p>
+     <label class="field"><span>Birthday · Kapanganakan</span><input name="birthday" type="date" min="1900-01-01" max="2027-02-05" required autocomplete="off" aria-describedby="bbcp-birthday-help"></label>
+     <button class="primary" type="submit">Open payment page</button>
+     <p id="bbcp-birthday-error" class="payment-error reference-feedback" role="alert" hidden></p>
+    </form>
     <button id="bbcp-reference-clear" type="button">Clear my details</button>
    </section>
    <p class="note">If your details have changed or no single match is found, contact the organizers. Do not register again.</p>
